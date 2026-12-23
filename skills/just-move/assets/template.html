@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Just Move</title>
+<style>
+BASE_STYLE
+.thumbnail-button{text-decoration:none;color:var(--ink);display:grid;place-items:center}
+.thumbnail-button strong{padding:0 12%;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.thumbnail-button img{position:absolute;inset:0}
+.info{font-size:13px;color:var(--muted);margin-bottom:6px}
+.card-actions{flex-wrap:wrap;gap:4px}
+.brand-mark,h3{overflow-wrap:anywhere}
+.compact{display:block}
+.compact .video-card{border-bottom:1px solid var(--soft-line);padding:8px 0}
+.compact .thumbnail-button{display:none}
+.compact .card-body{padding:6px 0}
+.video-grid.compact .video-card{width:100%}
+dialog.modal-panel{margin:auto;color:var(--ink);width:min(520px,94%);padding:22px}
+dialog::backdrop{background:#46362066}
+dialog input,dialog textarea{width:100%;min-width:0}
+.tag-add-row input{flex:1}
+.category-filter{margin-bottom:18px}
+.tag-picker:empty{display:none}
+.tag-picker button{min-height:34px;padding:4px 12px;font-size:14px}
+#warning{color:#984125;text-align:center}
+THEME_STYLE
+</style></head>
+<body data-look="THEME_ID">
+<main class="app-shell">
+<header class="topbar"><div class="brand-area"><div class="brand-mark" id="name"></div></div>
+<div class="top-actions"><label class="search-box"><input type="search" id="search" placeholder="搜索标题、博主或标签"></label>
+<button class="primary-button add-video-button" id="add">添加</button></div></header>
+<section class="library-panel"><div class="category-filter" id="filters"></div>
+<div id="grid" class="video-grid"></div><p class="empty-state" id="empty"></p></section>
+<footer class="page-footer"><span class="footer-actions"><span id="count"></span>｜
+<button class="footer-export-button" id="view">列表视图</button>｜
+<button class="footer-export-button" id="export">导出网页</button>｜
+<button class="footer-export-button" id="backup">导出视频备份</button>｜
+<button class="footer-export-button" id="restore">导入备份</button>
+<input hidden type="file" accept=".json" id="file"></span>
+<span role="alert" id="warning"></span></footer></main>
+<dialog class="modal-panel" id="editor"><form class="video-form" id="form">
+<h2 id="heading"></h2>
+<label class="input-group"><span>链接或分享文字</span><textarea id="links" rows="3" required placeholder="每行一条，可粘贴多条分享内容"></textarea></label>
+<label class="input-group" id="titleRow"><span>标题</span><input id="titleInput"></label>
+<div class="input-group"><span>标签 · 最多 3 个</span><div id="picker" class="tag-picker"></div>
+<div class="tag-add-row"><input id="tag" maxlength="16" placeholder="新标签"><button type="button" class="secondary-button tag-add-button" aria-label="添加标签" id="plus"></button></div></div>
+<div class="modal-actions"><button type="button" class="secondary-button" id="cancel">取消</button><button class="primary-button">保存</button></div>
+</form></dialog>
+<script type="application/json" id="seed">SEED_DATA</script>
+<script>
+"use strict";
+TIME_HELPERS
+const $=id=>document.getElementById(id);
+// Capture only the original shell; never export transient form values or rendered cards.
+const shell=document.documentElement.cloneNode(true);
+const seed=JSON.parse($("seed").textContent), key="just-move:"+seed.id;
+let data=seed, filter="", editing=null, selected=[], blocked=false;
+const warn=()=> $("warning").textContent="浏览器无法保存，请在关闭前导出网页。";
+try { data=JSON.parse(localStorage.getItem(key)) || seed; }
+catch { blocked=true; warn(); }
+function save(){
+  try { if(!blocked) localStorage.setItem(key,JSON.stringify({...data,items:data.items.map(({image,...x})=>x)})); }
+  catch { warn(); }
+  render();
+}
+const covers=new Map(seed.items.map(x=>[x.url,x.image]));
+function el(tag,cls,text){
+  const node=document.createElement(tag); node.className=cls;
+  if(text!=null) node.textContent=text;
+  return node;
+}
+function button(cls,text,fn,pressed){
+  const b=el("button",cls,text); b.type="button"; b.onclick=fn;
+  if(pressed!=null)b.setAttribute("aria-pressed",pressed);
+  return b;
+}
+function valid(raw){
+  try {const u=new URL(raw);return /^https?:$/.test(u.protocol)&&!u.username&&!u.password?u:null;}catch{return null;}
+}
+function link(x,cls,text){
+  const a=el("a",cls,text);const url=valid(x.url);
+  if(url)a.href=url.href;
+  a.target="_blank"; a.rel="noopener noreferrer"; a.title=x.title;return a;
+}
+function render(){
+  document.title=$("name").textContent=data.name;
+  $("filters").replaceChildren();
+  const labels=["",...data.tags];
+  if(data.items.some(x=>!x.tags.length))labels.push("未分类");
+  if(!labels.includes(filter))filter="";
+  for(const label of labels){
+    const b=button("filter-pill",label||"全部",()=>{filter=label;render()},label===filter);
+    if(data.tags.includes(label))b.oncontextmenu=e=>{
+      e.preventDefault();
+      const next=prompt("修改标签名称（留空删除标签）",label)?.trim();
+      if(next==null||next===label)return;
+      if(["全部","未分类",...data.tags].includes(next)||next.length>16)return alert("请使用其他标签名（最多 16 字）");
+      if(!next&&!confirm("删除这个标签？收藏仍会保留。"))return;
+      const rename=tags=>tags.map(t=>t===label?next:t).filter(Boolean);
+      data.tags=rename(data.tags);for(const x of data.items)x.tags=rename(x.tags);
+      if(data.timeLabels)data.timeLabels=data.timeLabels.map(t=>t===label?next:t);
+      if(filter===label)filter=next;save();
+    };
+    $("filters").append(b);
+  }
+  const q=$("search").value.trim().toLowerCase();
+  const grid=$("grid");grid.replaceChildren();grid.classList.toggle("compact",!!data.list);
+  $("view").textContent=data.list?"画廊视图":"列表视图";
+  for(const x of data.items){
+    if(filter && !(x.tags.length?x.tags:["未分类"]).includes(filter))continue;
+    if(![x.title,x.author,...x.tags].join(" ").toLowerCase().includes(q))continue;
+    const card=el("article","video-card"), body=el("div","card-body");
+    const thumb=link(x,"thumbnail-button");thumb.append(el("strong","",x.title));
+    const image=covers.get(x.url);
+    const yt=x.url.match(/^https?:\/\/(?:(?:www\.|m\.)?youtube\.com\/(?:watch\?v=|shorts\/)|youtu\.be\/)([\w-]{11})/);
+    function showDuration(){
+      if(!(x.seconds>0))return;
+      thumb.classList.add("typecard");
+      const time=el("b","minute",Math.max(1,Math.round(x.seconds/60)));
+      time.append(el("small",""," MIN"));
+      thumb.prepend(time);thumb.append(el("span","stripe",""));
+    }
+    if(!data.list&&(image||yt)){
+      const img=el("img",""); img.alt=x.title;img.loading="lazy";img.onerror=()=>{img.remove();showDuration();};
+      img.src=image||"https://img.youtube.com/vi/"+yt[1]+"/hqdefault.jpg";thumb.append(img);
+    }else if(!data.list)showDuration();
+    const details=el("div",""), heading=el("h3","");
+    const info=[x.author,x.seconds?Math.floor(x.seconds/60)+":"+String(x.seconds%60).padStart(2,"0"):""].filter(Boolean);
+    if(info.length)details.append(el("div","info",info.join(" · ")));
+    heading.append(link(x,"card-title-link",x.title));details.append(heading);
+    const row=el("div","card-actions");
+    for(const t of x.tags.length?x.tags:["未分类"])row.append(el("span","category-pill",t));
+    const edit=button("icon-button edit-button","✎",()=>openEditor(x));
+    const remove=button("icon-button delete-button","×",()=>{
+      if(confirm("删除「"+x.title+"」？")){data.items=data.items.filter(v=>v!==x);save();}
+    });
+    edit.title="编辑";remove.title="删除";row.append(edit,remove);
+    body.append(details,row);card.append(thumb,body);grid.append(card);
+  }
+  $("empty").hidden=!!grid.children.length;
+  $("empty").textContent=data.items.length?"没有匹配的内容":"还没有跟练内容";
+  $("count").textContent=data.items.length+" 条收藏";
+}
+function openEditor(x){
+  editing=x;selected=[...(x?.tags||[])];$("form").reset();
+  $("heading").textContent=x?"编辑跟练内容":"添加跟练内容";
+  $("links").value=x?.url||"";$("titleInput").value=x?.title||"";
+  $("titleRow").hidden=!x;picker();$("editor").showModal();
+}
+function picker(){
+  $("picker").replaceChildren();
+  for(const t of new Set([...data.tags,...selected])){
+    $("picker").append(button("filter-pill",t,()=>{
+      if(selected.includes(t))selected=selected.filter(v=>v!==t);
+      else if(selected.length<3)selected.push(t);
+      else return alert("最多选择 3 个标签");
+      picker();
+    },selected.includes(t)));
+  }
+}
+function addTag(){
+  const t=$("tag").value.trim();if(!t)return true;
+  if(["全部","未分类"].includes(t)||(!selected.includes(t)&&selected.length>=3)){
+    alert("请选择最多 3 个标签，不能使用保留名称。");return false;
+  }
+  if(!selected.includes(t))selected.push(t);
+  $("tag").value="";picker();return true;
+}
+$("plus").onclick=addTag;
+$("tag").onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();addTag();}};
+$("form").onsubmit=e=>{
+  e.preventDefault();if(!addTag())return;
+  const lines=$("links").value.trim().split(/\r?\n/).filter(s=>s.trim());
+  if(editing&&lines.length!==1)return alert("编辑时请填写一条链接");
+  const seen=new Set(data.items.filter(v=>v!==editing).map(x=>x.url)), added=[];
+  for(const line of lines){
+    const s=line.replace(/\\([.:/&])/g,"$1"), m=s.match(/https?:\/\/[^\s\])，。]+/);
+    const u=m&&valid(m[0]);if(!u)return alert("请检查每行的链接，尚未保存。");
+    if(/(^|\.)bilibili\.com$/.test(u.hostname))for(const k of [...u.searchParams.keys()])if(/^(spm_id_from|vd_source|share_|utm_)/i.test(k))u.searchParams.delete(k);
+    if(seen.has(u.href))continue;seen.add(u.href);
+    const title=s.slice(0,m.index).trim().replace(/^【(.*)】$/,"$1").replace(/-哔哩哔哩$/,"").trim();
+    const name=$("titleInput").value.trim()||title||u.hostname;
+    const seconds=duration(name,editing?.url===u.href?editing.seconds:0);
+    const auto=timeTag(seconds,data.timeLabels);
+    added.push({url:u.href,title:name,seconds,tags:!editing&&!selected.length&&auto?[auto]:[...selected]});
+  }
+  if(!added.length)return alert("没有新链接，请检查是否重复。");
+  data.tags=[...new Set([...data.tags,...selected])];
+  if(editing)data.items[data.items.indexOf(editing)]=added[0];
+  else {data.items.unshift(...added);filter="";$("search").value="";}
+  $("editor").close();save();
+};
+$("cancel").onclick=()=>$("editor").close();
+$("add").onclick=()=>openEditor(null);
+$("view").onclick=()=>{data.list=!data.list;save();};
+$("search").oninput=render;
+function download(name,blob){
+  const a=el("a","");a.download=name;a.href=URL.createObjectURL(blob);
+  document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+}
+$("backup").onclick=()=>{
+  const videos=data.items.map(({title,url,tags,author,seconds})=>({title,url,category:tags.join("｜"),author,seconds}));
+  download("just-move.json",new Blob([JSON.stringify({format:"workout-videos",version:1,videos})],{type:"application/json"}));
+};
+$("restore").onclick=()=>$("file").click();
+$("file").onchange=async e=>{
+  const file=e.target.files[0];e.target.value="";
+  if(!file)return;
+  try{
+    const backup=JSON.parse(await file.text());
+    if(backup?.format!=="workout-videos"||backup.version!==1||!Array.isArray(backup.videos))throw Error();
+    const seen=new Set(data.items.map(x=>x.url)), items=[];
+    for(const entry of backup.videos){
+      const {title,url,category,author,seconds}=entry;
+      const u=typeof url==="string"&&valid(url);
+      if(!u||typeof title!=="string"||typeof category!=="string")throw Error();
+      if(seen.has(u.href))continue;
+      seen.add(u.href);
+      const tags=[...new Set(category.split("｜").map(t=>t.trim()).filter(t=>t&&t!=="全部"&&t!=="未分类"))].slice(0,3);
+      items.push({title,url:u.href,tags,author:typeof author==="string"?author:"",seconds:duration(title,seconds)});
+    }
+    if(!items.length)return alert("没有新链接。");
+    if(!confirm("导入 "+items.length+" 条收藏？重复链接会跳过，现有收藏不会被覆盖。"))return;
+    data.tags=[...new Set([...data.tags,...items.flatMap(x=>x.tags)])];
+    data.items=items.concat(data.items);filter="";$("search").value="";save();
+  }catch{alert("无法导入，请选择从 Just Move 或动一动导出的备份文件。");}
+};
+$("export").onclick=()=>{
+  if(!confirm("导出的网页可以直接发给朋友。\n\n网页将包含全部 "+data.items.length+" 条跟练内容，包括当前筛选未显示的内容。分享前请检查是否有私人链接。\n\n要导出网页吗？"))return;
+  const snapshot={...data,id:crypto.randomUUID(),items:data.items.map(x=>({...x,image:covers.get(x.url)||""}))};
+  shell.querySelector("#seed").textContent=JSON.stringify(snapshot).replaceAll("<","\\u003c");
+  download("just-move.html",new Blob(["<!doctype html>\n",shell.outerHTML],{type:"text/html;charset=utf-8"}));
+};
+render();
+</script></body></html>
